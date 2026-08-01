@@ -39,3 +39,6 @@ coverage/
 memory/
 test-results/
 playwright-report/
+
+# Local `pnpm pack` output (build artifact, never committed)
+*.tgz

@@ -1,13 +1,13 @@
 {
-  "name": "@scelar/nodepod",
-  "version": "1.9.18",
+  "name": "@babylonjs-toolkit/nodepod",
+  "version": "1.9.18-btk.0",
   "description": "Browser-native Node.js runtime environment",
   "type": "module",
   "license": "MIT WITH Commons-Clause",
   "author": "R1ck404 (https://github.com/R1ck404)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/R1ck404/Nodepod.git"
+    "url": "git+https://github.com/MackeyK24/Nodepod.git"
   },
   "bugs": {
     "url": "https://github.com/R1ck404/Nodepod/issues"
