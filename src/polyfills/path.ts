@@ -9,6 +9,17 @@ export function normalize(inputPath: string): string {
   if (!inputPath) return '.';
 
   const rooted = inputPath.charAt(0) === '/';
+  /*
+   * 🔴 Node PRESERVES a trailing separator ("Trailing separators are preserved" — `path.normalize`
+   * docs): `normalize('./')` is `'./'`, not `'.'`. Dropping it diverged from Node on 11 of 21
+   * probed inputs, and it broke a real, whole-product feature: Vite normalises its `base` through
+   * this, so the share build's `--base=./` became `.` and every published game emitted
+   * `<script src=".index.js">` — a 404 for every asset, on every game, with no error anywhere.
+   * Real Node + the same Vite 8 emits `./index.js`, which is how it was isolated to this line.
+   *
+   * The `length > 1` guard keeps bare `/` (already a separator) from being special-cased below.
+   */
+  const endsWithSeparator = inputPath.length > 1 && inputPath.endsWith('/');
   const tokens = inputPath.split('/').filter(t => t.length > 0);
   const stack: string[] = [];
 
@@ -28,7 +39,13 @@ export function normalize(inputPath: string): string {
   if (rooted) {
     output = '/' + output;
   }
-  return output || '.';
+  output = output || '.';
+
+  if (endsWithSeparator && !output.endsWith('/')) {
+    output += '/';
+  }
+
+  return output;
 }
 
 export function join(...fragments: string[]): string {

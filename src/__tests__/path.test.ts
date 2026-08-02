@@ -224,3 +224,54 @@ describe("path constants", () => {
     expect(path.delimiter).toBe(":");
   });
 });
+
+describe("path.normalize trailing separators", () => {
+  /*
+   * 🔴 Node PRESERVES a trailing separator ("Trailing separators are preserved" — `path.normalize`
+   * docs). Dropping it was a silent, whole-product defect rather than a nicety: Vite normalises its
+   * `base` through this call, so the share build's `--base=./` collapsed to `.` and every published
+   * game emitted `<script src=".index.js">` — a 404 for every asset, on every game, no error
+   * anywhere. Isolated by running the same Vite 8 on real Node, which emits `./index.js`.
+   *
+   * Each case below is a real Node v24 output, and the pairs (with/without the trailing slash) are
+   * asserted together on purpose: a fix that appends `/` unconditionally passes the first of each
+   * pair and corrupts the second.
+   */
+  it("preserves a trailing slash exactly as Node does", () => {
+    expect(path.normalize("./")).toBe("./");
+    expect(path.normalize("../")).toBe("../");
+    expect(path.normalize("a/b/")).toBe("a/b/");
+    expect(path.normalize("a//b//")).toBe("a/b/");
+    expect(path.normalize("./a/")).toBe("a/");
+    expect(path.normalize("a/./b/")).toBe("a/b/");
+    expect(path.normalize("a/../")).toBe("./");
+    expect(path.normalize(".//")).toBe("./");
+    expect(path.normalize("a/b/../")).toBe("a/");
+    expect(path.normalize("foo/bar//baz/asdf/quux/../")).toBe("foo/bar/baz/asdf/");
+  });
+
+  it("does NOT invent a trailing slash where the input had none", () => {
+    expect(path.normalize(".")).toBe(".");
+    expect(path.normalize("..")).toBe("..");
+    expect(path.normalize("a/b")).toBe("a/b");
+    expect(path.normalize("a/b/..")).toBe("a");
+    expect(path.normalize("foo/bar//baz/asdf/quux/..")).toBe("foo/bar/baz/asdf");
+    expect(path.normalize("")).toBe(".");
+  });
+
+  it("does not double the separator on roots", () => {
+    // `/` and `//` already END in a separator — appending another would yield `//`.
+    expect(path.normalize("/")).toBe("/");
+    expect(path.normalize("//")).toBe("/");
+    expect(path.normalize("/a/b/")).toBe("/a/b/");
+    expect(path.normalize("/a/b/../../")).toBe("/");
+  });
+
+  it("carries the rule through join, which delegates to normalize", () => {
+    // Node: path.join("a", "b/") === "a/b/"
+    expect(path.join("a", "b/")).toBe("a/b/");
+    expect(path.join("a", "b")).toBe("a/b");
+    // The exact call Vite makes when joining a relative base to an emitted filename.
+    expect(path.join("./", "index.js")).toBe("index.js");
+  });
+});
