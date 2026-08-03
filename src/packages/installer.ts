@@ -22,7 +22,7 @@ import {
 import { getTarballCache } from "../persistence/tarball-cache";
 import type { PerformanceTracker } from "../performance-tracker";
 import { resolveWithCache } from "./resolution-cache";
-import { writeNpmPackageLock } from "./pm-cli";
+import { readPackageLock, writeNpmPackageLock } from "./pm-cli";
 
 const RESOLVER_CACHE_VERSION = 1;
 const SNAPSHOT_CACHE_VERSION = 2;
@@ -31,7 +31,22 @@ function stableRecord(record: Record<string, string> | undefined): string {
   return JSON.stringify(Object.entries(record ?? {}).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-export function manifestSnapshotKey(raw: string, flags: InstallFlags = {}): string {
+/**
+ * The node_modules snapshot cache key.
+ *
+ * ⚠️ `lockFingerprint` is an explicit PARAMETER, not something the caller folds into `raw`. An
+ * earlier draft of this fix concatenated it (`manifestSnapshotKey(raw + " " + lock, flags)`), which
+ * silently made every existing caller compute a DIFFERENT key for the same project — a cache that
+ * never hits, which costs a full network install and shows up as nothing but slowness. A key derived
+ * in two places by convention is a key that eventually disagrees with itself.
+ *
+ * Defaults to `""`, which is exactly right for a project with no lockfile.
+ */
+export function manifestSnapshotKey(
+  raw: string,
+  flags: InstallFlags = {},
+  lockFingerprint = "",
+): string {
   return quickDigest(JSON.stringify({
     version: SNAPSHOT_CACHE_VERSION,
     manifest: raw,
@@ -39,6 +54,7 @@ export function manifestSnapshotKey(raw: string, flags: InstallFlags = {}): stri
     dev: !!flags.withDevDeps,
     optional: !!flags.withOptionalDeps,
     transform: isEagerTransform(flags.transformModules) ? "eager" : "lazy",
+    lock: lockFingerprint,
   }));
 }
 
@@ -67,6 +83,52 @@ export interface InstallFlags {
 // "eager" | true → install-time transforms; false | undefined → lazy (default)
 export function isEagerTransform(value: boolean | "eager" | undefined): boolean {
   return value === "eager" || value === true;
+}
+
+/**
+ * Exact versions from `package-lock.json`, or `null` when there is no usable lockfile.
+ *
+ * 🔴 **A lockfile that is read is the difference between installing a project and installing
+ * something that resembles it.** Before this, `npm install` consulted the lock only in the `ci`
+ * path, so an ordinary install re-resolved every range to whatever was newest that day.
+ *
+ * MEASURED 2026-08-03 on a real Vite + Babylon project: the lock pinned `@babylonjs/core` 9.16.0 as
+ * a single hoisted copy; `^9.16.0` re-resolved to 9.19.0; the toolkit's own pinned 9.16.0 was then
+ * nested beneath it. Two copies of one library are two nominal TypeScript identities, so `tsc`
+ * emitted 33 `Type 'X' is not assignable to type 'X'` errors and the project could not build — while
+ * `vite dev` ran perfectly, because it never typechecks. Nothing in the install output suggested
+ * anything had gone wrong.
+ *
+ * Flattened to name→version deliberately: nested `node_modules/a/node_modules/b` keys describe a
+ * PLACEMENT, and placement is this resolver's own business. What the lock is authoritative about is
+ * which version of a package a project was built against.
+ */
+function readLockedVersions(
+  vol: MemoryVolume,
+  cwd: string,
+): ReadonlyMap<string, string> | undefined {
+  try {
+    const lock = readPackageLock(vol, cwd);
+    if (!lock || lock.packages.length === 0) return undefined;
+
+    const versions = new Map<string, string>();
+    for (const entry of lock.packages) {
+      if (!entry.name || !entry.version) continue;
+
+      /*
+       * First write wins. Lock entries are emitted shallowest-first, so the hoisted (root) placement
+       * is seen before any nested one — and the hoisted version is the one a project actually builds
+       * against. Letting a nested entry overwrite it would pin the whole tree to a transitive
+       * dependency's private copy, which is the very duplication this exists to prevent.
+       */
+      if (!versions.has(entry.name)) versions.set(entry.name, entry.version);
+    }
+
+    return versions.size > 0 ? versions : undefined;
+  } catch {
+    // A corrupt lockfile must degrade to "resolve normally", never fail the install.
+    return undefined;
+  }
 }
 
 export function isManifestSnapshotComplete(
@@ -192,6 +254,13 @@ export class DependencyInstaller {
 
     onProgress?.(`Resolving ${targetName}@${targetRange}...`);
 
+    /*
+     * Adding ONE package must not silently re-resolve every other package in the tree. Without this,
+     * `npm install <pkg>` on a locked project drifts the whole dependency set to today's newest —
+     * the pnpm "bare install re-resolved 590 packages" failure, in a different package manager.
+     */
+    const lockedVersions = readLockedVersions(this.vol, this.workingDir);
+
     const resolutionOpts: ResolutionConfig = {
       registry: flags.registry
         ? new RegistryClient({ endpoint: flags.registry })
@@ -199,6 +268,7 @@ export class DependencyInstaller {
       devDependencies: flags.withDevDeps,
       optionalDependencies: flags.withOptionalDeps,
       onProgress,
+      lockedVersions,
     };
 
     const stopResolution = this._performance?.start("install.resolve");
@@ -209,6 +279,7 @@ export class DependencyInstaller {
       registry: flags.registry ?? "default",
       dev: !!flags.withDevDeps,
       optional: !!flags.withOptionalDeps,
+      lock: lockedVersions ? [...lockedVersions].sort(([a], [b]) => (a < b ? -1 : 1)).join(",") : "",
     }));
     const resolved = await resolveWithCache(resolutionKey, () =>
       resolveDependencyTree(targetName, targetRange, resolutionOpts));
@@ -315,8 +386,23 @@ export class DependencyInstaller {
     const raw = this.vol.readFileSync(jsonPath, "utf8");
     const manifest: PackageManifest = JSON.parse(raw);
 
+    /*
+     * 🔴 THE LOCKFILE IS PART OF THE INPUT, so it is part of BOTH cache keys.
+     *
+     * A resolution or node_modules snapshot keyed on `package.json` alone is reused across two
+     * different lockfiles — which is the original bug with a cache in front of it, and strictly
+     * harder to see: the first project to install wins, and every later one silently inherits its
+     * versions.
+     */
+    const lockedVersions = readLockedVersions(this.vol, this.workingDir);
+    const lockFingerprint = lockedVersions
+      ? [...lockedVersions].sort(([a], [b]) => (a < b ? -1 : 1)).map(([n, v]) => `${n}@${v}`).join(",")
+      : "";
+
     // Check IDB snapshot cache — skip full install if we have a cached node_modules
-    const cacheKey = this._snapshotCache ? manifestSnapshotKey(raw, flags) : null;
+    const cacheKey = this._snapshotCache
+      ? manifestSnapshotKey(raw, flags, lockFingerprint)
+      : null;
     if (this._snapshotCache && cacheKey) {
       try {
         const cached = await this._snapshotCache.get(cacheKey);
@@ -353,6 +439,7 @@ export class DependencyInstaller {
       dependencies: stableRecord(manifest.dependencies),
       devDependencies: flags.withDevDeps ? stableRecord(manifest.devDependencies) : "",
       optionalDependencies: flags.withOptionalDeps ? stableRecord(manifest.optionalDependencies) : "",
+      lock: lockFingerprint,
     }));
     const resolved = await resolveWithCache(resolutionKey, () =>
       resolveFromManifest(manifest, resolutionOpts));

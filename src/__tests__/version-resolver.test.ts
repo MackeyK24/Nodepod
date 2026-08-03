@@ -248,6 +248,105 @@ function makeMockRegistry(
   return new RegistryClient({ metadataCache: cache });
 }
 
+/**
+ * 🔴 THE LOCKFILE DECIDES, WHEN IT IS STILL HONEST.
+ *
+ * MEASURED live 2026-08-03 on a real Vite + Babylon project. `package-lock.json` pinned
+ * `@babylonjs/core` 9.16.0 as ONE hoisted copy. `npm install` ignored the lock, re-resolved
+ * `^9.16.0` to 9.19.0, and the toolkit — which pins 9.16.0 exactly — got its own nested copy. Two
+ * copies of one library are two nominal TypeScript identities, so `tsc` produced 33
+ * `Type 'X' is not assignable to type 'X'` errors and the project could not build.
+ *
+ * Nothing announced it: the install succeeded, `vite dev` ran perfectly (it never typechecks), and
+ * the only symptom was a build failure that looked like the project's own fault.
+ */
+describe("lockfile-pinned resolution", () => {
+  const babylonRegistry = () =>
+    makeMockRegistry({
+      "@babylonjs/core": [{ version: "9.19.0" }, { version: "9.16.0" }],
+      "@babylonjs-toolkit/next": [
+        { version: "9.16.0", dependencies: { "@babylonjs/core": "9.16.0" } },
+      ],
+    });
+
+  const manifest = {
+    dependencies: {
+      "@babylonjs/core": "^9.16.0",
+      "@babylonjs-toolkit/next": "^9.16.0",
+    },
+  };
+
+  /* The CONTROL — this is the broken behaviour, and it must stay reproducible. */
+  it("without a lock, the caret floats and the toolkit gets a nested duplicate", async () => {
+    const tree = await resolveFromManifest(manifest, { registry: babylonRegistry() });
+
+    expect(tree.get("@babylonjs/core")?.version).toBe("9.19.0");
+    expect(
+      Array.from(tree.keys()).some((k) => k.includes("@babylonjs-toolkit/next/@babylonjs/core") || k !== "@babylonjs/core" && k.endsWith("@babylonjs/core")),
+      "expected a second, nested copy of @babylonjs/core",
+    ).toBe(true);
+  });
+
+  it("with the lock, one hoisted copy — the duplicate never happens", async () => {
+    const tree = await resolveFromManifest(manifest, {
+      registry: babylonRegistry(),
+      lockedVersions: new Map([
+        ["@babylonjs/core", "9.16.0"],
+        ["@babylonjs-toolkit/next", "9.16.0"],
+      ]),
+    });
+
+    expect(tree.get("@babylonjs/core")?.version).toBe("9.16.0");
+    expect(
+      Array.from(tree.keys()).filter((k) => k.endsWith("@babylonjs/core")),
+      "the lock should have produced exactly one copy",
+    ).toEqual(["@babylonjs/core"]);
+  });
+
+  /*
+   * A lock is advisory, not binding. If someone bumps `package.json` past what the lock records, the
+   * MANIFEST wins — otherwise a stale lock silently pins a project to a version it has already moved
+   * off, and `npm install <newer>` would appear to do nothing.
+   */
+  it("ignores a locked version the manifest range no longer allows", async () => {
+    const tree = await resolveFromManifest(
+      { dependencies: { "@babylonjs/core": "^9.19.0" } },
+      {
+        registry: babylonRegistry(),
+        lockedVersions: new Map([["@babylonjs/core", "9.16.0"]]),
+      },
+    );
+
+    expect(tree.get("@babylonjs/core")?.version).toBe("9.19.0");
+  });
+
+  /* A version that has been unpublished must not wedge the install. */
+  it("falls back to the range when the locked version does not exist", async () => {
+    const tree = await resolveFromManifest(
+      { dependencies: { "@babylonjs/core": "^9.16.0" } },
+      {
+        registry: babylonRegistry(),
+        lockedVersions: new Map([["@babylonjs/core", "9.17.99"]]),
+      },
+    );
+
+    expect(tree.get("@babylonjs/core")?.version).toBe("9.19.0");
+  });
+
+  /* An explicit `latest` is a deliberate "give me the newest" and a lock must not override it. */
+  it("does not let a lock override an explicit latest", async () => {
+    const tree = await resolveFromManifest(
+      { dependencies: { "@babylonjs/core": "latest" } },
+      {
+        registry: babylonRegistry(),
+        lockedVersions: new Map([["@babylonjs/core", "9.16.0"]]),
+      },
+    );
+
+    expect(tree.get("@babylonjs/core")?.version).toBe("9.19.0");
+  });
+});
+
 describe("resolveDependencyTree — nested placement", () => {
   it("hoists a single package to root", async () => {
     const registry = makeMockRegistry({

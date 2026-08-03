@@ -181,6 +181,62 @@ describe("installer snapshot cache (binary format)", () => {
     );
   });
 
+  /**
+   * 🔴 THE LOCKFILE IS PART OF THE CACHE KEY.
+   *
+   * A node_modules snapshot keyed on `package.json` alone is shared between two projects whose
+   * manifests match but whose LOCKFILES differ — so the first one to install wins and every later
+   * one silently inherits its dependency versions. That is the original ignore-the-lockfile bug with
+   * a cache in front of it, and strictly harder to see: no network request, no install output, and
+   * the wrong `node_modules` restored instantly.
+   */
+  it("does not reuse a snapshot cached for a different lockfile", async () => {
+    const cache = memoryCache();
+
+    const seeded = new MemoryVolume();
+    seeded.mkdirSync("/node_modules/left-pad", { recursive: true });
+    seeded.writeFileSync(
+      "/node_modules/left-pad/package.json",
+      '{"name":"left-pad","version":"1.3.0","main":"index.js"}',
+    );
+    seeded.writeFileSync("/node_modules/left-pad/index.js", "module.exports = (s) => s;");
+    const snapshot = createFilteredBinarySnapshot(seeded, (p) => p.includes("/node_modules/"));
+
+    const manifestRaw = JSON.stringify({ name: "app", dependencies: { "left-pad": "^1.3.0" } });
+
+    // Cached by a project with NO lockfile.
+    const { manifestSnapshotKey } = await import("../packages/installer");
+    await cache.set(manifestSnapshotKey(manifestRaw), snapshot);
+
+    // This project has the same manifest but pins a different version.
+    const vol = new MemoryVolume();
+    vol.writeFileSync("/package.json", manifestRaw);
+    vol.writeFileSync(
+      "/package-lock.json",
+      JSON.stringify({
+        name: "app",
+        lockfileVersion: 3,
+        packages: {
+          "": { name: "app", dependencies: { "left-pad": "1.3.0" } },
+          "node_modules/left-pad": { version: "1.3.0", resolved: "https://r/left-pad.tgz" },
+        },
+      }),
+    );
+
+    const installer = new DependencyInstaller(vol, { snapshotCache: cache });
+
+    /*
+     * `newPackages` is the assertion: a cache HIT short-circuits and returns `[]` (that is exactly
+     * what the test above pins), so anything non-empty proves this install went and resolved for
+     * itself rather than adopting the other project's tree.
+     */
+    const outcome = await installer.installFromManifest();
+
+    expect(outcome.newPackages, "restored a snapshot cached under a different lockfile").not.toEqual(
+      [],
+    );
+  });
+
   it("rejects an incomplete manifest snapshot", async () => {
     const manifestRaw = JSON.stringify({
       name: "app",

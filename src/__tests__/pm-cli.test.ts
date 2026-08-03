@@ -104,6 +104,78 @@ describe("pm-cli", () => {
     expect(packageJsonDepsMatchLock(vol, "/app", lock!.packages).ok).toBe(true);
   });
 
+  /**
+   * 🔴 A SECOND `npm install <pkg>` MUST NOT DELETE THE LOCKFILE.
+   *
+   * MEASURED live 2026-08-03: importing a real project ran
+   * `npm install && npm install @rolldown/binding-wasm32-wasi`, and the second command turned a
+   * 220,682-byte / 365-package `package-lock.json` into a 2,127-byte file describing the rolldown
+   * binding and nothing else. `package-lock.json` is a TRACKED file, so the next commit pushes that
+   * wreckage into the user's own repository — and nothing reads it back until somebody clones the
+   * project somewhere else, which is why it stayed invisible.
+   */
+  it("writeNpmPackageLock MERGES into an existing lock instead of replacing it", () => {
+    vol.writeFileSync(
+      "/app/package.json",
+      JSON.stringify({ name: "demo", version: "1.0.0", dependencies: { leftpad: "^1.0.0" } }),
+    );
+
+    writeNpmPackageLock(
+      vol,
+      "/app",
+      new Map([
+        ["leftpad", { version: "1.0.1", tarballUrl: "https://r/leftpad.tgz", dependencies: {} }],
+        ["rimraf", { version: "5.0.0", tarballUrl: "https://r/rimraf.tgz", dependencies: {} }],
+      ]),
+      { name: "demo", version: "1.0.0" },
+    );
+
+    // A later, single-package install — the shape that used to wipe everything above.
+    writeNpmPackageLock(
+      vol,
+      "/app",
+      new Map([["tiny", { version: "2.0.0", tarballUrl: "https://r/tiny.tgz", dependencies: {} }]]),
+      { name: "demo", version: "1.0.0" },
+    );
+
+    const lock = readPackageLock(vol, "/app")!;
+    const byName = Object.fromEntries(lock.packages.map((p) => [p.name, p.version]));
+
+    expect(byName.tiny).toBe("2.0.0");
+    expect(byName.leftpad, "the first install's entry was destroyed").toBe("1.0.1");
+    expect(byName.rimraf, "the first install's entry was destroyed").toBe("5.0.0");
+
+    // The root's dependency map has to survive too, or `npm ci` cannot rebuild the tree.
+    const raw = JSON.parse(vol.readFileSync("/app/package-lock.json", "utf8") as string);
+    expect(Object.keys(raw.packages[""].dependencies).sort()).toEqual([
+      "leftpad",
+      "rimraf",
+      "tiny",
+    ]);
+  });
+
+  /* A newer resolution of the SAME package must still win — merging is not freezing. */
+  it("still updates an entry the new tree re-resolves", () => {
+    vol.writeFileSync("/app/package.json", JSON.stringify({ name: "demo", version: "1.0.0" }));
+
+    const url = "https://r/leftpad.tgz";
+    writeNpmPackageLock(
+      vol,
+      "/app",
+      new Map([["leftpad", { version: "1.0.1", tarballUrl: url, dependencies: {} }]]),
+      { name: "demo", version: "1.0.0" },
+    );
+    writeNpmPackageLock(
+      vol,
+      "/app",
+      new Map([["leftpad", { version: "1.2.0", tarballUrl: url, dependencies: {} }]]),
+      { name: "demo", version: "1.0.0" },
+    );
+
+    const lock = readPackageLock(vol, "/app")!;
+    expect(lock.packages.find((p) => p.name === "leftpad")!.version).toBe("1.2.0");
+  });
+
   it("packTarGz round-trips with pako", () => {
     const gz = packTarGz([
       { path: "package/package.json", content: '{"name":"x"}' },

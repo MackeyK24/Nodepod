@@ -23,6 +23,27 @@ export interface ResolutionConfig {
   devDependencies?: boolean;
   optionalDependencies?: boolean;
   onProgress?: (msg: string) => void;
+
+  /**
+   * Exact versions from `package-lock.json`, keyed by package name.
+   *
+   * A lockfile exists so that everyone installing a project gets the versions its authors actually
+   * tested. Ignoring it and resolving ranges to whatever is newest today is not a smaller install —
+   * it is a DIFFERENT project, and the failure is silent: everything installs, the app usually runs,
+   * and the damage shows up somewhere unrelated.
+   *
+   * Measured 2026-08-03 on a real Vite + Babylon project: the lockfile pinned `@babylonjs/core`
+   * 9.16.0 as a single hoisted copy, `^9.16.0` re-resolved to 9.19.0, and the toolkit's own pinned
+   * 9.16.0 was then nested beneath it. Two copies of one library means two nominal TypeScript
+   * identities, so `tsc` produced 33 `Type 'X' is not assignable to type 'X'` errors and the project
+   * could no longer build — while `vite dev` ran fine, because it never typechecks.
+   *
+   * Advisory, not binding: a locked version is used only when it still satisfies the range in
+   * `package.json`. If someone widened or bumped a dependency without refreshing the lock, the
+   * manifest wins — matching npm, and keeping a stale lock from pinning a project to a version its
+   * own manifest has already moved past.
+   */
+  lockedVersions?: ReadonlyMap<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -555,7 +576,32 @@ async function installPackageAt(
   const allVersions = Object.keys(metadata.versions);
 
   let chosenVersion: string;
-  if (versionConstraint === "latest" || versionConstraint === "*") {
+
+  /*
+   * The lockfile gets first refusal — but only when it is still HONEST about this dependency.
+   *
+   * Three conditions, and each one is why this is not simply `lockedVersions.get(name)`:
+   *   1. the package must actually publish that version (a yanked version must not wedge installs);
+   *   2. it must satisfy the range we were asked for, so a lock left behind by an older
+   *      `package.json` cannot pin a project to a version its manifest has already moved past;
+   *   3. an explicit `latest`/dist-tag request is a deliberate "give me the newest", and a lock must
+   *      not quietly override it.
+   *
+   * `pickBestMatch` over the single locked version is the satisfies-check — reusing the resolver's
+   * own range logic rather than writing a second one that can disagree with it.
+   */
+  const locked = state.config.lockedVersions?.get(fetchName);
+  const lockedIsUsable =
+    locked !== undefined &&
+    versionConstraint !== "latest" &&
+    versionConstraint !== "*" &&
+    !metadata["dist-tags"][versionConstraint] &&
+    metadata.versions[locked] !== undefined &&
+    pickBestMatch([locked], versionConstraint) === locked;
+
+  if (lockedIsUsable) {
+    chosenVersion = locked!;
+  } else if (versionConstraint === "latest" || versionConstraint === "*") {
     chosenVersion = metadata["dist-tags"].latest;
   } else if (metadata["dist-tags"][versionConstraint]) {
     chosenVersion = metadata["dist-tags"][versionConstraint];
