@@ -1,6 +1,6 @@
 {
   "name": "@babylonjs-toolkit/nodepod",
-  "version": "1.9.18-btk.6",
+  "version": "1.9.18-btk.7",
   "description": "Browser-native Node.js runtime environment",
   "type": "module",
   "license": "MIT WITH Commons-Clause",

@@ -430,6 +430,17 @@ export class DependencyInstaller {
       devDependencies: flags.withDevDeps,
       optionalDependencies: flags.withOptionalDeps,
       onProgress,
+
+      /*
+       * 🔴 The lock must reach the RESOLVER, not merely the cache keys.
+       *
+       * Threading `lockFingerprint` into `cacheKey`/`resolutionKey` only guarantees that a change of
+       * lockfile is not served a stale answer. It does nothing to make the answer itself respect the
+       * lock — so without this line every cache MISS re-resolved from scratch, and `npm install` with
+       * no arguments (the path every project import takes) ignored `package-lock.json` entirely while
+       * looking, at every other layer, exactly as though it did not.
+       */
+      lockedVersions,
     };
 
     const stopResolution = this._performance?.start("install.resolve");
