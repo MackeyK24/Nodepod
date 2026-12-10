@@ -1540,7 +1540,25 @@ export class ProcessManager extends EventEmitter {
   // mode — workers drop their copy and re-pull over the lazy fs proxy.
   // TODO(plan 013/011): once lean spawns are the default, the invalidation
   // path can become the norm for all sizes (pure pull model, no byte traffic).
-  private static readonly VFS_BROADCAST_MAX_BYTES = 4 * 1024 * 1024;
+  //
+  // 🔴 RAISED 4MB -> 256MB (2026-08-11). At 4MB the invalidation path SILENTLY
+  // LOST NEWLY CREATED FILES: markLazyInvalidated() early-returns when no miss
+  // handler is installed (memory-volume.ts), and its "better a stale copy than
+  // a lost file" rationale only holds for an UPDATE — a file the worker has
+  // never seen has no stale copy to keep, so it simply never appears. Measured
+  // in a real pod: a generated 8MB .mp4 was byte-correct in the main volume and
+  // 404'd in the Vite preview, with the boundary at exactly 4,194,304 bytes
+  // (4,194,305 failed). It is size-only — a tiny .mp4 served, a 9MB .jpg did
+  // not — so any generated video, which is always multi-MB, was invisible.
+  //
+  // ⚠️ This value is a PER-RECIPIENT CLONE budget, not a cache: postMessage
+  // without a transfer list structured-clones the payload once per live worker
+  // (see the comment in broadcastVFSChange). Cost of one write is therefore
+  // filesize x worker count, transient, against MemoryHandler's 400MB budget.
+  // Fine for the generated-media sizes this unblocks (1-30MB); a genuine 256MB
+  // write with several workers live would be felt. The real fix is to make the
+  // invalidation path correct for creates and then lower this again.
+  private static readonly VFS_BROADCAST_MAX_BYTES = 256 * 1024 * 1024;
 
   broadcastVFSChange(path: string, content: ArrayBuffer | null, isDirectory: boolean, excludePid: number): void {
     // build the outgoing payload once — postMessage without a transfer list

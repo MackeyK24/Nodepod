@@ -1,7 +1,7 @@
 {
-  "name": "@babylonjs-toolkit/nodepod",
-  "version": "1.9.18-btk.8",
-  "description": "Browser-native Node.js runtime environment",
+  "name": "@codewrx/nodepod-workspace",
+  "version": "1.9.18-btk.12",
+  "description": "Browser-native Node.js runtime workspace environment (bolt.diy)",
   "type": "module",
   "license": "MIT WITH Commons-Clause",
   "author": "R1ck404 (https://github.com/R1ck404)",

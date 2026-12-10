@@ -22,7 +22,11 @@ import {
 import { getTarballCache } from "../persistence/tarball-cache";
 import type { PerformanceTracker } from "../performance-tracker";
 import { resolveWithCache } from "./resolution-cache";
-import { readPackageLock, writeNpmPackageLock } from "./pm-cli";
+import {
+  packageJsonDepsMatchLock,
+  readPackageLock,
+  writeNpmPackageLock,
+} from "./pm-cli";
 
 const RESOLVER_CACHE_VERSION = 1;
 const SNAPSHOT_CACHE_VERSION = 2;
@@ -102,6 +106,27 @@ export function isEagerTransform(value: boolean | "eager" | undefined): boolean 
  * Flattened to name→version deliberately: nested `node_modules/a/node_modules/b` keys describe a
  * PLACEMENT, and placement is this resolver's own business. What the lock is authoritative about is
  * which version of a package a project was built against.
+ *
+ * 🔴 **A lock that CONTRADICTS `package.json` is not consulted at all — and a PARTIALLY applicable
+ * lock is worse than none.** These versions become hard pins at the ROOT placement, while every
+ * transitive edge is still resolved live. So one package that escapes the lock (because the manifest
+ * now demands a version the lock predates) drags in a newer subtree whose dependencies all conflict
+ * with the old roots the lock is holding down — and each conflict nests a private copy, whose own
+ * dependencies conflict with the same old roots, cascading down the whole subtree.
+ *
+ * MEASURED 2026-08-14 on the shipped AppTemplate pin: its `package.json` requires `@babylonjs/*`
+ * exactly `9.20.0` while its committed lock still pins `9.16.0`, so `@babylonjs/inspector@9.20.0`
+ * pulled a Fluent UI tree newer than the lock's Fluent pins. `@fluentui/react-motion` resolved to
+ * 9.16.2 against a locked 9.16.1, and its dependencies cascaded FOUR levels deep —
+ * `react-motion/node_modules/react-utilities/node_modules/react-shared-contexts/node_modules/
+ * react-theme/node_modules/tokens` — turning a flat 271-package tree (depth 1, 3 nested) into 286
+ * placements at depth 4 with 11 nested duplicates, each separately downloaded, extracted and
+ * transformed. The install appears to hang on a wall of `Fetching …/node_modules/…` lines.
+ *
+ * `npm install` itself never builds duplicates out of a stale lock: it reconciles the lock against
+ * the manifest and rewrites it. `packageJsonDepsMatchLock` is the same agreement check `npm ci`
+ * already refuses on; the only difference here is that disagreement degrades to "resolve normally"
+ * instead of failing, and the install then writes the corrected lock back.
  */
 function readLockedVersions(
   vol: MemoryVolume,
@@ -110,6 +135,10 @@ function readLockedVersions(
   try {
     const lock = readPackageLock(vol, cwd);
     if (!lock || lock.packages.length === 0) return undefined;
+
+    // All-or-nothing: see above — pinning only the entries that still agree is
+    // precisely the partial application that cascades duplicate nesting.
+    if (!packageJsonDepsMatchLock(vol, cwd, lock.packages).ok) return undefined;
 
     const versions = new Map<string, string>();
     for (const entry of lock.packages) {
