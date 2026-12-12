@@ -17,6 +17,13 @@ export interface VersionDetail {
   module?: string;
   exports?: Record<string, unknown>;
   bin?: Record<string, string> | string;
+  /** Platforms the package installs on (`["darwin"]`, `["!win32"]`); npm copies it into the lockfile. */
+  os?: string[];
+  /** CPU architectures the package installs on; npm copies it into the lockfile. */
+  cpu?: string[];
+  engines?: Record<string, string>;
+  /** Set by the registry when the package has a preinstall, install or postinstall script. */
+  hasInstallScript?: boolean;
 }
 
 export interface PackageMetadata {

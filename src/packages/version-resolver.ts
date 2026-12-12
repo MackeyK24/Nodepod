@@ -16,6 +16,21 @@ export interface ResolvedDependency {
   shasum?: string;
   /** npm lockfile SRI (sha512-…) when installing from a lock entry */
   integrity?: string;
+  /**
+   * The registry's own SRI for this version. Written into package-lock.json so the lockfile
+   * is usable by real npm; the download itself stays verified by `shasum` (and `integrity`
+   * when a lock entry supplied it), so resolving never starts computing a second digest.
+   */
+  distIntegrity?: string;
+  /** The registry manifest fields npm copies into a lockfile entry. */
+  bin?: Record<string, string> | string;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+  engines?: Record<string, string>;
+  os?: string[];
+  cpu?: string[];
+  hasInstallScript?: boolean;
 }
 
 export interface ResolutionConfig {
@@ -44,6 +59,17 @@ export interface ResolutionConfig {
    * own manifest has already moved past.
    */
   lockedVersions?: ReadonlyMap<string, string>;
+
+  /**
+   * package.json `overrides`, flattened to name → range (see `readManifestOverrides`). Every edge to
+   * an overridden package — direct, transitive or peer — resolves the override's range instead.
+   *
+   * Without it a project that pins a transitive dependency resolves something its author never
+   * shipped, and the lockfile Nodepod writes is one real `npm ci` refuses ("Missing:
+   * rolldown@1.2.11 from lock file" — MEASURED 2026-12-11 on the UnrealTemplate starter, whose
+   * overrides pin rolldown and the @emnapi runtime).
+   */
+  overrides?: ReadonlyMap<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +385,35 @@ function createState(
   };
 }
 
+/**
+ * package.json `overrides` as name → range. Covers npm's global forms: `"pkg": "1.2.3"`,
+ * `"pkg": "$pkg"` (the root's own range for it) and `"pkg": { ".": "1.2.3" }`. Overrides scoped
+ * beneath one parent (`"parent": { "child": "1" }`) are not applied.
+ */
+export function readManifestOverrides(manifest: {
+  overrides?: unknown;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+}): Map<string, string> {
+  const overrides = new Map<string, string>();
+  if (!manifest.overrides || typeof manifest.overrides !== "object") return overrides;
+  const rootRange = (name: string) =>
+    manifest.dependencies?.[name] ??
+    manifest.devDependencies?.[name] ??
+    manifest.optionalDependencies?.[name] ??
+    manifest.peerDependencies?.[name];
+
+  for (const [name, value] of Object.entries(manifest.overrides as Record<string, unknown>)) {
+    const self = typeof value === "string" ? value : (value as Record<string, unknown> | null)?.["."];
+    if (typeof self !== "string") continue;
+    const range = self.startsWith("$") ? rootRange(self.slice(1)) : self;
+    if (range) overrides.set(name, range);
+  }
+  return overrides;
+}
+
 export async function resolveDependencyTree(
   rootName: string,
   versionRange: string = "latest",
@@ -448,6 +503,8 @@ async function walkDependency(
 ): Promise<void> {
   const walkEdges = options.walkEdges !== false;
   const { rootPromises, placementPromises, completed } = state;
+
+  versionConstraint = state.config.overrides?.get(pkgName) ?? versionConstraint;
 
   // npm aliases: fetch the real package but install under the alias name
   const alias = parseNpmAlias(versionConstraint);
@@ -624,6 +681,15 @@ async function installPackageAt(
     tarballUrl: versionInfo.dist.tarball,
     dependencies: versionInfo.dependencies || {},
     shasum: versionInfo.dist.shasum,
+    distIntegrity: versionInfo.dist.integrity,
+    bin: versionInfo.bin,
+    optionalDependencies: versionInfo.optionalDependencies,
+    peerDependencies: versionInfo.peerDependencies,
+    peerDependenciesMeta: versionInfo.peerDependenciesMeta,
+    engines: versionInfo.engines,
+    os: versionInfo.os,
+    cpu: versionInfo.cpu,
+    hasInstallScript: versionInfo.hasInstallScript,
   };
   completed.set(placementKey, resolved);
 

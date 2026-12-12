@@ -2,7 +2,9 @@ import type { ResolvedDependency } from "./version-resolver";
 
 const CACHE_NAME = "nodepod-resolution-v1";
 const CACHE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
-const CACHE_SCHEMA = 1;
+// 2: resolved entries carry the registry fields the npm lockfile needs (integrity, bin, os, cpu …);
+// a schema-1 tree would write those entries without them.
+const CACHE_SCHEMA = 2;
 const memoryCache = new Map<string, Map<string, ResolvedDependency>>();
 const inFlight = new Map<string, Promise<Map<string, ResolvedDependency>>>();
 

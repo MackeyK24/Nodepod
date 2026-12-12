@@ -5,6 +5,7 @@ import { MemoryVolume } from "../memory-volume";
 import { RegistryClient, RegistryConfig } from "./registry-client";
 import {
   resolveDependencyTree,
+  readManifestOverrides,
   resolveFromManifest,
   ResolvedDependency,
   ResolutionConfig,
@@ -22,11 +23,13 @@ import {
 import { getTarballCache } from "../persistence/tarball-cache";
 import type { PerformanceTracker } from "../performance-tracker";
 import { resolveWithCache } from "./resolution-cache";
+import { packageJsonDepsMatchLock, readPackageLock } from "./pm-cli";
 import {
-  packageJsonDepsMatchLock,
-  readPackageLock,
+  collectLockMetadataEntries,
   writeNpmPackageLock,
-} from "./pm-cli";
+  type LockTreeEntry,
+  type RootManifest,
+} from "./npm-lockfile";
 
 const RESOLVER_CACHE_VERSION = 1;
 const SNAPSHOT_CACHE_VERSION = 2;
@@ -289,6 +292,7 @@ export class DependencyInstaller {
      * the pnpm "bare install re-resolved 590 packages" failure, in a different package manager.
      */
     const lockedVersions = readLockedVersions(this.vol, this.workingDir);
+    const overrides = this.readProjectOverrides();
 
     const resolutionOpts: ResolutionConfig = {
       registry: flags.registry
@@ -298,6 +302,7 @@ export class DependencyInstaller {
       optionalDependencies: flags.withOptionalDeps,
       onProgress,
       lockedVersions,
+      overrides,
     };
 
     const stopResolution = this._performance?.start("install.resolve");
@@ -309,6 +314,7 @@ export class DependencyInstaller {
       dev: !!flags.withDevDeps,
       optional: !!flags.withOptionalDeps,
       lock: lockedVersions ? [...lockedVersions].sort(([a], [b]) => (a < b ? -1 : 1)).join(",") : "",
+      overrides: [...overrides].sort(([left], [right]) => left.localeCompare(right)),
     }));
     const resolved = await resolveWithCache(resolutionKey, () =>
       resolveDependencyTree(targetName, targetRange, resolutionOpts));
@@ -348,7 +354,7 @@ export class DependencyInstaller {
           for (const [depName] of tree) {
             this.createBinStubs(nmRoot, depName, path.join(nmRoot, depName));
           }
-          this.writeLockFile(tree);
+          await this.writeLockFile(tree);
           if (flags.persist || flags.persistDev) {
             const entry = tree.get(targetName);
             if (entry) {
@@ -451,6 +457,7 @@ export class DependencyInstaller {
     }
 
     onProgress?.("Resolving dependency tree...");
+    const overrides = readManifestOverrides(manifest);
 
     const resolutionOpts: ResolutionConfig = {
       registry: flags.registry
@@ -470,12 +477,14 @@ export class DependencyInstaller {
        * looking, at every other layer, exactly as though it did not.
        */
       lockedVersions,
+      overrides,
     };
 
     const stopResolution = this._performance?.start("install.resolve");
     const resolutionKey = quickDigest(JSON.stringify({
       version: RESOLVER_CACHE_VERSION,
       registry: flags.registry ?? "default",
+      overrides: [...overrides].sort(([left], [right]) => left.localeCompare(right)),
       dependencies: stableRecord(manifest.dependencies),
       devDependencies: flags.withDevDeps ? stableRecord(manifest.devDependencies) : "",
       optionalDependencies: flags.withOptionalDeps ? stableRecord(manifest.optionalDependencies) : "",
@@ -671,7 +680,7 @@ export class DependencyInstaller {
       throw new Error(`Installation incomplete: missing ${incomplete.join(", ")}`);
     }
 
-    this.writeLockFile(tree);
+    await this.writeLockFile(tree);
 
     // keep the tarball cache under its byte/age budget (fire and forget)
     if (additions.length > 0) {
@@ -713,7 +722,13 @@ export class DependencyInstaller {
     }
   }
 
-  private writeLockFile(tree: Map<string, ResolvedDependency>): void {
+  /**
+   * Writes Nodepod's own `node_modules/.package-lock.json` and merges the tree into the
+   * project's npm `package-lock.json`, completed from registry metadata (see
+   * `collectLockMetadataEntries`) so the project still installs with real npm. Completing the
+   * lock is best-effort: a registry failure leaves those entries absent, which npm repairs.
+   */
+  private async writeLockFile(tree: Map<string, ResolvedDependency>): Promise<void> {
     const entries: Record<string, { version: string; resolved: string }> = {};
 
     for (const [depName, dep] of tree) {
@@ -733,17 +748,42 @@ export class DependencyInstaller {
     });
     this.vol.writeFileSync(lockPath, JSON.stringify(entries, null, 2));
 
-    let rootPkg: { name?: string; version?: string } | undefined;
+    // The whole manifest, not just name and version: npm's root lock entry mirrors the
+    // declared dependency ranges, and the dev/optional flags are derived from them.
+    let rootPkg: RootManifest | undefined;
     try {
       const pjPath = path.join(this.workingDir, "package.json");
       if (this.vol.existsSync(pjPath)) {
-        const pj = JSON.parse(this.vol.readFileSync(pjPath, "utf8"));
-        rootPkg = { name: pj.name, version: pj.version };
+        rootPkg = JSON.parse(this.vol.readFileSync(pjPath, "utf8"));
       }
     } catch {
       /* */
     }
-    writeNpmPackageLock(this.vol, this.workingDir, tree, rootPkg);
+    let lockTree: Map<string, LockTreeEntry> = tree;
+    try {
+      const metadataEntries = await collectLockMetadataEntries(
+        this.vol,
+        this.workingDir,
+        tree,
+        this.registryClient,
+        this.readProjectOverrides(),
+      );
+      if (metadataEntries.size > 0) lockTree = new Map([...tree, ...metadataEntries]);
+    } catch {
+      // The lock is still written from what this install resolved.
+    }
+    writeNpmPackageLock(this.vol, this.workingDir, lockTree, rootPkg);
+  }
+
+  /** The project's package.json `overrides`, or none when it has no readable manifest. */
+  private readProjectOverrides(): Map<string, string> {
+    try {
+      const manifestPath = path.join(this.workingDir, "package.json");
+      if (!this.vol.existsSync(manifestPath)) return new Map();
+      return readManifestOverrides(JSON.parse(this.vol.readFileSync(manifestPath, "utf8")));
+    } catch {
+      return new Map();
+    }
   }
 
   private async patchManifest(
@@ -765,6 +805,12 @@ export class DependencyInstaller {
     (manifest[section] as Record<string, string>)[depName] = versionSpec;
 
     this.vol.writeFileSync(jsonPath, JSON.stringify(manifest, null, 2));
+
+    // The lock was written before the manifest named the new package; its root entry and the
+    // dev/optional flags follow package.json, so rewrite them now.
+    if (this.vol.existsSync(path.join(this.workingDir, "package-lock.json"))) {
+      writeNpmPackageLock(this.vol, this.workingDir, new Map(), manifest as RootManifest);
+    }
   }
 }
 

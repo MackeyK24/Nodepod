@@ -145,13 +145,13 @@ describe("pm-cli", () => {
     expect(byName.leftpad, "the first install's entry was destroyed").toBe("1.0.1");
     expect(byName.rimraf, "the first install's entry was destroyed").toBe("5.0.0");
 
-    // The root's dependency map has to survive too, or `npm ci` cannot rebuild the tree.
+    // The root entry mirrors package.json, the way npm writes it; entries the manifest does not
+    // reach are kept but marked extraneous, never deleted.
     const raw = JSON.parse(vol.readFileSync("/app/package-lock.json", "utf8") as string);
-    expect(Object.keys(raw.packages[""].dependencies).sort()).toEqual([
-      "leftpad",
-      "rimraf",
-      "tiny",
-    ]);
+    expect(raw.packages[""].dependencies).toEqual({ leftpad: "^1.0.0" });
+    expect(raw.packages["node_modules/rimraf"].extraneous).toBe(true);
+    expect(raw.packages["node_modules/tiny"].extraneous).toBe(true);
+    expect(raw.packages["node_modules/leftpad"].extraneous).toBeUndefined();
   });
 
   /* A newer resolution of the SAME package must still win — merging is not freezing. */

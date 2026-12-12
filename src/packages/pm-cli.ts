@@ -770,69 +770,7 @@ export function packageJsonDepsMatchLock(
   return { ok: true };
 }
 
-export function writeNpmPackageLock(
-  vol: MemoryVolume,
-  cwd: string,
-  tree: Map<string, { version: string; tarballUrl: string; dependencies?: Record<string, string> }>,
-  rootPkg?: { name?: string; version?: string },
-): void {
-  /*
-   * 🔴 MERGE INTO THE EXISTING LOCKFILE — NEVER REPLACE IT.
-   *
-   * `tree` is the resolution of THIS invocation, so writing it as the whole lockfile means
-   * `npm install <one-package>` deletes every other entry. MEASURED 2026-08-03: importing a real
-   * project ran `npm install && npm install @rolldown/binding-wasm32-wasi`, and the second command
-   * turned a **220,682-byte, 365-package** lockfile into a **2,127-byte** file describing the
-   * rolldown binding and nothing else.
-   *
-   * That is destroying the user's source, not just a cache: `package-lock.json` is a tracked file, so
-   * the next commit pushes the wreckage to their own repository — and it is silent, because npm never
-   * reads what it just wrote until somebody clones the project on another machine.
-   */
-  let packages: Record<string, any> = {};
-  let existingRootDeps: Record<string, string> = {};
-
-  try {
-    const p = `${cwd}/package-lock.json`;
-    if (vol.existsSync(p)) {
-      const prior = JSON.parse(vol.readFileSync(p, "utf8") as string);
-      if (prior && typeof prior.packages === "object" && prior.packages !== null) {
-        packages = { ...prior.packages };
-        existingRootDeps = { ...(prior.packages[""]?.dependencies ?? {}) };
-        delete packages[""];
-      }
-    }
-  } catch {
-    // An unreadable lockfile is replaced rather than merged — there is nothing to preserve.
-  }
-
-  packages[""] = {
-    name: rootPkg?.name || "",
-    version: rootPkg?.version || "0.0.0",
-    dependencies: {
-      ...existingRootDeps,
-      ...Object.fromEntries([...tree.entries()].map(([n, d]) => [n, d.version])),
-    },
-  };
-
-  for (const [name, dep] of tree) {
-    packages[`node_modules/${name}`] = {
-      version: dep.version,
-      resolved: dep.tarballUrl,
-      dependencies: dep.dependencies || {},
-    };
-  }
-  const lock = {
-    name: rootPkg?.name || "",
-    version: rootPkg?.version || "0.0.0",
-    lockfileVersion: 3,
-    requires: true,
-    packages,
-  };
-  vol.writeFileSync(
-    `${cwd}/package-lock.json`,
-    JSON.stringify(lock, null, 2) + "\n",
-  );
-}
+// The npm-shaped writer lives in its own module; re-exported so existing imports keep working.
+export { writeNpmPackageLock } from "./npm-lockfile";
 
 void NPM_REGISTRY_URL;

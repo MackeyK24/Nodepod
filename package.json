@@ -1,6 +1,6 @@
 {
   "name": "@codewrx/nodepod-workspace",
-  "version": "1.9.18-btk.12",
+  "version": "1.9.18-btk.16",
   "description": "Browser-native Node.js runtime workspace environment (bolt.diy)",
   "type": "module",
   "license": "MIT WITH Commons-Clause",
@@ -103,6 +103,7 @@
     "build:lib": "vite build --config vite.lib.config.js && node -e \"require('fs').copyFileSync('static/__sw__.js','dist/__sw__.js')\"",
     "build:types": "tsc --project tsconfig.build.json",
     "build:publish": "pnpm run build:lib && pnpm run build:types",
+    "deploy-all": "npm publish --access public --tag latest",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
