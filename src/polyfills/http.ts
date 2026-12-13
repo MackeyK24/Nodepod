@@ -668,11 +668,11 @@ Server.prototype.dispatchUpgrade = function dispatchUpgrade(
   target: string,
   hdrs: Record<string, string>,
 ): { req: IncomingMessage; socket: TcpSocket } {
+  // The socket keeps the stream state Duplex gave it: the npm ws package reads `_readableState.length` when the
+  // connection ends, and a stand-in without it made that handler throw, so a closing server waited forever.
   const socket = new TcpSocket();
   (socket as any).cork = () => {};
   (socket as any).uncork = () => {};
-  (socket as any)._readableState = { endEmitted: false };
-  (socket as any)._writableState = { finished: false, errorEmitted: false };
 
   const req = new IncomingMessage(socket);
   req.method = "GET";
@@ -1218,8 +1218,6 @@ ClientRequest.prototype._bridgeWebSocket = function _bridgeWebSocket(url: string
   const pipe = new TcpSocket();
   (pipe as any).cork = () => {};
   (pipe as any).uncork = () => {};
-  (pipe as any)._readableState = { endEmitted: false };
-  (pipe as any)._writableState = { finished: false, errorEmitted: false };
 
   let outboundBuf = new Uint8Array(0);
 
