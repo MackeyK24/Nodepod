@@ -43,7 +43,7 @@ describe("service worker worker claims", () => {
   });
 
   it("version bumped so browsers install the new worker", () => {
-    expect(source).toContain("SW_VERSION = 16");
+    expect(source).toContain("SW_VERSION = 17");
   });
 
   describe("behavioural — claimWorkerUrl", () => {

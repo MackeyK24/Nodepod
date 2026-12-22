@@ -6,6 +6,8 @@ vi.mock("virtual:process-worker-bundle", () => ({
   PROCESS_WORKER_BUNDLE_GZIP_BASE64: "H4sIAAAAAAAAEwMAAAAAAAAAAAA=",
 }));
 
+// registers the browser RuntimeHost, as the package entry (src/index.ts) does
+import "../host/browser-host";
 import { Nodepod } from "../sdk/nodepod";
 
 // Worker is not global in node, stub so boot can get past the worker check.

@@ -29,7 +29,7 @@ describe("service worker localhost port routing", () => {
   });
 
   it("version bumped", () => {
-    expect(source).toContain("SW_VERSION = 16");
+    expect(source).toContain("SW_VERSION = 17");
   });
 
   describe("behavioural", () => {
