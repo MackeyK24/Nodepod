@@ -31,6 +31,7 @@ import { getRuntimeHost } from "../host/runtime-host";
 import type { HostWorker } from "../host/types";
 import { SLOT_SIZE, decodeSyncSlot } from "./sync-channel";
 import type { PerformanceTracker } from "../performance-tracker";
+import { canReachMachineLocalhost, fetchFromMachineLocalhost } from "./machine-localhost";
 
 const MAX_PROCESS_DEPTH = 10;
 const MAX_PROCESSES = 50;
@@ -483,17 +484,25 @@ export class ProcessManager extends EventEmitter {
     });
   }
 
+  /**
+   * Answers a pod process's request to localhost: the pod's own server when one owns the port, else a
+   * server on the user's computer, else the pod's "no server" response.
+   */
+  private async _dispatchWorkerHttpClientRequest(
+    msg: WorkerToMain_HttpClientRequest,
+  ): ReturnType<ProcessManager["dispatchHttpRequest"]> {
+    if (!this._serverPorts.has(msg.port) && canReachMachineLocalhost()) {
+      const machineResponse = await fetchFromMachineLocalhost(msg, ProcessManager.HTTP_REQUEST_TIMEOUT_MS);
+      if (machineResponse) return machineResponse;
+    }
+    return this.dispatchHttpRequest(msg.port, msg.method, msg.path, msg.headers, msg.body ?? null);
+  }
+
   private _handleWorkerHttpClientRequest(
     clientHandle: ProcessHandle,
     msg: WorkerToMain_HttpClientRequest,
   ): void {
-    this.dispatchHttpRequest(
-      msg.port,
-      msg.method,
-      msg.path,
-      msg.headers,
-      msg.body ?? null,
-    )
+    this._dispatchWorkerHttpClientRequest(msg)
       .then((resp) => {
         let bodyVal: string | ArrayBuffer = "";
         const transferList: Transferable[] = [];

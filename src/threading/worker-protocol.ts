@@ -331,6 +331,8 @@ export interface WorkerToMain_HttpClientRequest {
   type: "http-client-request";
   requestId: number;
   port: number;
+  /** True when the process asked for `https:`; it matters only for a server outside the pod. */
+  secure?: boolean;
   method: string;
   path: string;
   headers: Record<string, string>;

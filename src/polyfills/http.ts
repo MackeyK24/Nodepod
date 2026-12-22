@@ -1061,6 +1061,7 @@ ClientRequest.prototype._dispatch = async function _dispatch(): Promise<void> {
             this._opts.path ?? "/",
             this.headers,
             body,
+            this._proto === "https",
           );
           if (this._cancelled || this._timedOut) return;
           this._clearWaitTimer();
@@ -1403,6 +1404,7 @@ export type HttpClientBridge = (
   path: string,
   headers: Record<string, string>,
   body?: Buffer,
+  secure?: boolean,
 ) => Promise<CompletedResponse>;
 
 let _httpClientBridge: HttpClientBridge | null = null;

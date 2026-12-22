@@ -1,6 +1,6 @@
 {
   "name": "@codewrx/nodepod-workspace",
-  "version": "1.9.18-btk.24",
+  "version": "1.9.18-btk.25",
   "description": "Browser-native Node.js runtime workspace environment (bolt.diy)",
   "type": "module",
   "license": "MIT WITH Commons-Clause",

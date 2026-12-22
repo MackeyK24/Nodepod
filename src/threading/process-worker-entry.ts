@@ -359,7 +359,7 @@ async function ensureShell(): Promise<typeof import("../polyfills/child_process"
     httpMod.setServerCloseCallback((port: number) => {
       post({ type: "server-close", port });
     });
-    httpMod.setHttpClientBridge((port, method, path, headers, body) =>
+    httpMod.setHttpClientBridge((port, method, path, headers, body, secure) =>
       new Promise((resolve, reject) => {
         const requestId = _nextHttpClientId++;
         const timer = setTimeout(() => {
@@ -381,6 +381,7 @@ async function ensureShell(): Promise<typeof import("../polyfills/child_process"
           type: "http-client-request",
           requestId,
           port,
+          secure,
           method,
           path,
           headers,

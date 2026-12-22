@@ -409,6 +409,10 @@ function treeEntryOfVersion(detail: VersionDetail): LockTreeEntry {
  *   (MEASURED 2026-12-11: "lock file is not in sync"), and `npm install` must re-resolve them.
  * - **Entries an older Nodepod wrote without `integrity`**, refreshed at their locked version so
  *   an existing project's lock heals on its next install.
+ * - **Dependencies this install displaced.** An entry kept from the current lock (an optional
+ *   package Nodepod skips) may lean on a hoisted slot the install has just given to another
+ *   version. The version it had is nested beneath it, or `npm ci` refuses the lock
+ *   (MEASURED 2026-12-22: "lock file's which@2.0.2 does not satisfy which@7.0.0").
  *
  * Any edge whose target Node resolution cannot find among the tree, the current lock and the
  * entries added here is filled; newly added entries are walked too. A package the registry
@@ -424,6 +428,7 @@ export async function collectLockMetadataEntries(
 ): Promise<Map<string, LockTreeEntry>> {
   const packages: LockPackages = readLockPackages(vol, cwd);
   delete packages[""];
+  const priorPackages: Readonly<LockPackages> = { ...packages };
   const added = new Map<string, LockTreeEntry>();
   const requested = new Set<string>();
   /** Entries with an edge that lost a slot to another request in flight, re-checked once it lands. */
@@ -444,6 +449,12 @@ export async function collectLockMetadataEntries(
     packages[`${NODE_MODULES}${placementKey}`] = lockEntryOfDependency(dependency);
     resolverKeys.add(`${NODE_MODULES}${placementKey}`);
   }
+  /** The version the current lock gives `name` for the package at `fromKey`. */
+  const priorVersionOf = (fromKey: string, name: string): string | undefined => {
+    const priorKey = findPlacement(priorPackages, fromKey, name);
+    const version = priorKey ? priorPackages[priorKey].version : undefined;
+    return typeof version === "string" ? version : undefined;
+  };
   /*
    * Edges of the install tree are already placed by the resolver; only a target that is missing
    * altogether is filled. Edges of an entry added HERE were placed by nobody, so a target that
@@ -458,7 +469,11 @@ export async function collectLockMetadataEntries(
       const foundVersion = found ? packages[found].version : undefined;
       // The resolver walks an entry's dependencies and peers, but skips optional edges (all but the
       // wasm variants), so an optional edge's target is trusted only when it satisfies the range.
-      const resolverPlacedEdge = placedByResolver && !(edge.optional && !edge.peer);
+      const priorVersion = priorVersionOf(fromKey, edge.name);
+      // npm never nests a peer beneath the package that asks for it, so a displaced peer is left alone.
+      const displaced =
+        !resolverKeys.has(fromKey) && !entry.extraneous && !edge.peer && !!found && priorVersion !== foundVersion;
+      const resolverPlacedEdge = placedByResolver && !(edge.optional && !edge.peer) && !displaced;
       if (found && (resolverPlacedEdge || (typeof foundVersion === "string" && satisfiesRange(foundVersion, range)))) {
         continue;
       }
@@ -471,7 +486,8 @@ export async function collectLockMetadataEntries(
         continue;
       }
       requested.add(lockKey);
-      pending.push({ lockKey, name: edge.name, range });
+      const keepsPriorVersion = priorVersion !== undefined && satisfiesRange(priorVersion, range);
+      pending.push({ lockKey, name: edge.name, range: keepsPriorVersion ? priorVersion : range });
     }
   };
   for (const [lockKey, entry] of Object.entries(packages)) {

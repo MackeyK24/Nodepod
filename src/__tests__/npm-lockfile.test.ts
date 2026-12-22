@@ -343,6 +343,52 @@ describe("collectLockMetadataEntries — what npm needs that Nodepod never downl
     expect(added.get("old")).toMatchObject({ version: "4.0.0", distIntegrity: "sha512-old", bin: { old: "cli.js" } });
   });
 
+  it("nests the version a kept optional package had when this install gives its hoisted slot away", async () => {
+    // MEASURED 2026-12-22 on a real game: cmake-js (optional, skipped by Nodepod) needs which@7, the
+    // install hoisted cross-spawn's which@2 over it, and `npm ci` refused the lock.
+    writeManifest(vol, { dependencies: { spawner: "1" }, optionalDependencies: { native: "1" } });
+    const locked = (version: string, extra: object = {}) => ({ version, resolved: `https://registry.example/${version}.tgz`, integrity: "sha512-prior", ...extra });
+    vol.writeFileSync(
+      `${APP}/package-lock.json`,
+      JSON.stringify({
+        packages: {
+          "node_modules/native": locked("1.0.0", { optional: true, dependencies: { which: "^7.0.0" } }),
+          "node_modules/which": locked("7.0.0", { dependencies: { isexe: "^4.0.0" } }),
+          "node_modules/isexe": locked("4.0.0"),
+        },
+      }),
+    );
+    const registry = fakeRegistry({ which: { version: "7.0.0", dependencies: { isexe: "^4.0.0" } }, isexe: { version: "4.0.0" } });
+    const tree = new Map([
+      ["spawner", entry("1.0.0", { dependencies: { which: "^2.0.0" } })],
+      ["which", entry("2.0.2", { dependencies: { isexe: "^2.0.0" } })],
+      ["isexe", entry("2.0.0")],
+    ]);
+    const added = await collectLockMetadataEntries(vol, APP, tree, registry);
+    writeNpmPackageLock(vol, APP, new Map([...tree, ...added]));
+    const packages = readLock(vol).packages;
+
+    expect(packages["node_modules/which"].version).toBe("2.0.2");
+    expect(packages["node_modules/native/node_modules/which"].version).toBe("7.0.0");
+    expect(packages["node_modules/native/node_modules/which/node_modules/isexe"].version).toBe("4.0.0");
+  });
+
+  it("leaves a kept package alone when the version now in its slot still satisfies it", async () => {
+    vol.writeFileSync(
+      `${APP}/package-lock.json`,
+      JSON.stringify({
+        packages: {
+          "node_modules/native": { version: "1.0.0", integrity: "sha512-native", dependencies: { helper: "^1.0.0" } },
+          "node_modules/helper": { version: "1.0.0", integrity: "sha512-helper" },
+        },
+      }),
+    );
+    const registry = fakeRegistry({});
+    const added = await collectLockMetadataEntries(vol, APP, new Map([["helper", entry("1.2.0")]]), registry);
+    expect(added.size).toBe(0);
+    expect(registry.requested).toEqual([]);
+  });
+
   it("skips what the registry cannot describe and never fetches git, file or alias ranges", async () => {
     const registry = fakeRegistry({});
     const tree = new Map([

@@ -491,7 +491,7 @@ One of the most complex polyfills:
 - **`IncomingMessage`** — extends `Readable`, with `method`, `url`, `headers`, `httpVersion`, static `build()` factory
 - **`ServerResponse`** — extends `Writable`, with `statusCode`, `setHeader()`, `writeHead()`, `write()`, `end()`, plus Express helpers (`send()`, `json()`, `status()`, `redirect()`)
 - **`Server`** — wraps `TcpServer`, `listen(port)`, `close()`, `address()`, `dispatchRequest()` for routing requests through the real framework handler
-- **`ClientRequest`** — backed by `fetch()`. **Localhost requests** are intercepted and dispatched directly to the virtual server registry (no network). WebSocket upgrade via `_bridgeWebSocket()`
+- **`ClientRequest`** — backed by `fetch()`. **Localhost requests** are intercepted and dispatched directly to the virtual server registry (no network). When no server in the pod listens on that port, the page fetches it from the user's own computer instead (the server there must allow CORS); if that fails too, the request gets the usual 503. WebSocket upgrade via `_bridgeWebSocket()`
 - **Server registry** — `Map<number, Server>` keyed by port. `getServer(port)`, `dispatchRequest()`, and ownership tracking by PID
 - **WebSocket frame codec** — `decodeFrame()` and `encodeFrame()` handling RFC 6455 frames with masking
 
