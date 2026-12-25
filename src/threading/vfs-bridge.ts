@@ -293,8 +293,8 @@ export class VFSBridge {
             this.broadcastChange(absPath, new ArrayBuffer(0), true, -1);
             if (this._sharedVFS) this._sharedVFSWriteDirectory(absPath);
           } else {
-            const data = this._volume.readFileSync(absPath);
-            // fresh ArrayBuffer copy — VFS nodes may store SAB-backed Uint8Arrays when written from WASM threads, and SAB isn't transferable via postMessage
+            const data = this._volume.readStoredBytes(absPath);
+            // fresh ArrayBuffer copy — VFS nodes may store SAB-backed Uint8Arrays (installed packages, writes from WASM threads), and SAB isn't transferable via postMessage
             const buffer = new ArrayBuffer(data.byteLength);
             new Uint8Array(buffer).set(data);
             this.broadcastChange(absPath, buffer, false, -1);
@@ -343,7 +343,7 @@ export class VFSBridge {
             if (excludeDirNames?.has(name)) continue;
             this._walkVolume(fullPath, visitor, excludeDirNames);
           } else {
-            const content = this._volume.readFileSync(fullPath);
+            const content = this._volume.readStoredBytes(fullPath);
             visitor(fullPath, false, content, metadata);
           }
         } catch (e) {

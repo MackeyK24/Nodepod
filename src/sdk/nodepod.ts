@@ -1,4 +1,5 @@
 import { MemoryVolume } from "../memory-volume";
+import { SharedFileStorage } from "../shared-file-storage";
 import { DependencyInstaller } from "../packages/installer";
 import {
   RequestProxy,
@@ -277,7 +278,7 @@ export class Nodepod {
 
     const handler = new MemoryHandler(opts.memory);
     handler.startMonitoring();
-    const volume = new MemoryVolume(handler);
+    const volume = new MemoryVolume(handler, undefined, sabEnabled ? SharedFileStorage.createIfSupported() : null);
 
     // Snapshot cache via host (IDB/OPFS in browser, fs cache on Node headless)
     let snapshotCache = null;

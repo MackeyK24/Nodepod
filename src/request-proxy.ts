@@ -774,6 +774,7 @@ export class RequestProxy extends EventEmitter {
         body,
         streaming,
         originalUrl,
+        acceptsBinaryBody,
       } = data;
       const instanceId: string = rawInstanceId || DEFAULT_INSTANCE;
       let url: string = data.url;
@@ -820,42 +821,34 @@ export class RequestProxy extends EventEmitter {
                 fallbackResp.headers.forEach((v, k) => {
                   fallbackHeaders[k] = v;
                 });
-                const fallbackB64 = fallbackBody.byteLength > 0
-                  ? bytesToBase64(new Uint8Array(fallbackBody))
-                  : "";
-                this.channel?.port1.postMessage({
-                  type: "response",
+                this._answerSW(
                   id,
-                  data: {
+                  {
                     statusCode: fallbackResp.status,
                     statusMessage: fallbackResp.statusText || "OK",
                     headers: fallbackHeaders,
-                    bodyBase64: fallbackB64,
                   },
-                });
+                  new Uint8Array(fallbackBody),
+                  acceptsBinaryBody === true,
+                );
                 return;
               }
             } catch (fallbackErr) {
             }
           }
 
-          let bodyB64 = "";
           // HEAD must not carry a body even if the app wrote one
-          if (method?.toUpperCase() !== "HEAD" && resp.body?.length) {
-            const bytes =
-              resp.body instanceof Uint8Array ? resp.body : new Uint8Array(0);
-            bodyB64 = bytesToBase64(bytes);
-          }
-          this.channel?.port1.postMessage({
-            type: "response",
+          const hasBody = method?.toUpperCase() !== "HEAD" && resp.body instanceof Uint8Array;
+          this._answerSW(
             id,
-            data: {
+            {
               statusCode: resp.statusCode,
               statusMessage: resp.statusMessage,
               headers: resp.headers,
-              bodyBase64: bodyB64,
             },
-          });
+            hasBody ? resp.body : new Uint8Array(0),
+            acceptsBinaryBody === true,
+          );
         }
       } catch (err) {
         this.channel?.port1.postMessage({
@@ -865,6 +858,26 @@ export class RequestProxy extends EventEmitter {
         });
       }
     }
+  }
+
+  /**
+   * Sends one complete response to the service worker. The body goes as bytes that are moved, not
+   * converted; a worker from before that (it does not ask for them) still gets base64.
+   */
+  private _answerSW(
+    id: number,
+    head: { statusCode: number; statusMessage: string; headers: Record<string, string | string[]> },
+    body: Uint8Array,
+    acceptsBinaryBody: boolean,
+  ): void {
+    if (!acceptsBinaryBody) {
+      const bodyBase64 = body.byteLength > 0 ? bytesToBase64(body) : "";
+      this.channel?.port1.postMessage({ type: "response", id, data: { ...head, bodyBase64 } });
+      return;
+    }
+    // a copy, because moving the original would empty it for whoever still holds it
+    const bytes = new Uint8Array(body);
+    this.channel?.port1.postMessage({ type: "response", id, data: { ...head, body: bytes.buffer } }, [bytes.buffer]);
   }
 
   private async handleStreaming(

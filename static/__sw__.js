@@ -23,8 +23,17 @@
  * tab's port and you'd get "No server on {instanceId}/{port}" 503s.
  */
 
-const SW_VERSION = 17;
+const SW_VERSION = 19;
 const DEFAULT_INSTANCE = "default";
+
+// Addresses of the HOST app that a game in a preview calls: CODEWRX Player
+// Services (sign-in, session, leaderboards). A preview shares the host's origin,
+// so without this list a game's call to them reached the pod's own dev server,
+// which answered 404 -- and no player could ever sign in from a preview. Exact
+// paths only: every other /api/... path of the game stays the pod's, and an
+// explicit /__virtual__/ or /__preview__/ address still names the pod.
+const HOST_SERVICE_PATH_RE =
+  /^\/(?:api\/players\/(?:services|session|leaderboards)|players\/sign-in(?:\/(?:callback|question|preview))?)\/?$/;
 
 let nextId = 1;
 // id -> { resolve, reject, port }
@@ -848,6 +857,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // 1c. the host's own player services, called by a game in a preview.
+  if (url.origin === self.location.origin && HOST_SERVICE_PATH_RE.test(url.pathname)) return;
+
   // 2. only same-origin (and localhost-alias) URLs can belong to a pod;
   //    cross-origin (fonts, CDNs) always passes through.
   //    A localhost-alias URL on a port the pod does not serve is ANOTHER local server
@@ -1606,6 +1618,8 @@ async function proxyToVirtualServer(request, instanceId, serverPort, path, origi
         // original url so main thread can fall back to a network fetch if
         // the virtual server returns 404 (fonts, CDNs etc)
         originalUrl: request.url,
+        // the page may answer with the body as bytes instead of base64 text
+        acceptsBinaryBody: true,
       },
     });
   } catch (err) {
@@ -1619,7 +1633,10 @@ async function proxyToVirtualServer(request, instanceId, serverPort, path, origi
     const data = await promise;
     let responseBody = null;
     // HEAD responses must not include a body even if upstream sent one
-    if (method !== "HEAD" && data.bodyBase64) {
+    if (method !== "HEAD" && data.body && data.body.byteLength > 0) {
+      responseBody = new Uint8Array(data.body);
+    } else if (method !== "HEAD" && data.bodyBase64) {
+      // a page still running an older release answers in base64
       const binary = atob(data.bodyBase64);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);

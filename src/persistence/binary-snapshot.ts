@@ -61,7 +61,7 @@ export function createFilteredBinarySnapshot(
       } else if (filter(fullPath)) {
         let content: Uint8Array;
         try {
-          content = vol.readFileSync(fullPath);
+          content = vol.readStoredBytes(fullPath);
         } catch {
           continue;
         }

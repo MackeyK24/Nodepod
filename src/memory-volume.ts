@@ -4,6 +4,7 @@ import type { VolumeSnapshot, VolumeEntry } from './engine-types';
 import { bytesToBase64, base64ToBytes } from './helpers/byte-encoding';
 import { MOCK_IDS, MOCK_FS } from './constants/config';
 import type { MemoryHandler } from './memory-handler';
+import { isSharedMemory, type SharedFileStorage } from './shared-file-storage';
 
 export interface VolumeNode {
   kind: 'file' | 'directory' | 'symlink';
@@ -321,7 +322,7 @@ export class MemoryVolume {
     try {
       if (data == null) return "";
       if (data instanceof Uint8Array) {
-        if (typeof SharedArrayBuffer !== "undefined" && data.buffer instanceof SharedArrayBuffer) {
+        if (isSharedMemory(data)) {
           const copy = new Uint8Array(data.byteLength);
           copy.set(data);
           return this.textDecoder.decode(copy);
@@ -334,7 +335,7 @@ export class MemoryVolume {
       if (ArrayBuffer.isView(data as any)) {
         const view = data as ArrayBufferView;
         const u8 = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-        if (typeof SharedArrayBuffer !== "undefined" && u8.buffer instanceof SharedArrayBuffer) {
+        if (isSharedMemory(u8)) {
           const copy = new Uint8Array(u8.byteLength);
           copy.set(u8);
           return this.textDecoder.decode(copy);
@@ -370,13 +371,20 @@ export class MemoryVolume {
   private activeWatchers = new Map<string, Set<ActiveWatcher>>();
   private subscribers = new Map<string, Set<VolumeEventHandler>>();
   private _handler: MemoryHandler | null;
+  private _packageStorage: SharedFileStorage | null;
   private _bulkMountHandler: ((snapshot: {
     manifest: Array<{ path: string; offset: number; length: number; isDirectory: boolean }>;
     data: ArrayBuffer;
   }) => void) | null = null;
 
-  constructor(handler?: MemoryHandler | null, lazyResidentMaxBytes = 64 * 1024 * 1024) {
+  /** `packageStorage` keeps installed package files in shared memory (see shared-file-storage.ts). */
+  constructor(
+    handler?: MemoryHandler | null,
+    lazyResidentMaxBytes = 64 * 1024 * 1024,
+    packageStorage: SharedFileStorage | null = null,
+  ) {
     this._handler = handler ?? null;
+    this._packageStorage = packageStorage;
     this._lazyResidentMaxBytes = Math.max(1, lazyResidentMaxBytes);
     this.tree = {
       kind: 'directory',
@@ -832,6 +840,11 @@ export class MemoryVolume {
 
   // ---- Internal write ----
 
+  /** The bytes to keep for a file: a copy in shared memory for installed packages, else the bytes themselves. */
+  private _stored(norm: string, bytes: Uint8Array): Uint8Array {
+    return this._packageStorage?.accepts(norm) ? this._packageStorage.store(bytes) : bytes;
+  }
+
   // expects pre-normalized path
   private writeInternal(
     norm: string,
@@ -861,7 +874,7 @@ export class MemoryVolume {
     const now = Date.now();
     if (existing?.kind === 'file') {
       const inode = this._fileInode(existing);
-      inode.content = bytes;
+      inode.content = this._stored(norm, bytes);
       inode.mtime = now;
       inode.ctime = now;
       existing.modified = now;
@@ -879,7 +892,7 @@ export class MemoryVolume {
       parent.children!.set(name, {
         kind: 'file',
         modified: now,
-        inode: { ino: this._nextIno++, content: bytes, mode: 0o644, atime: now, mtime: now, ctime: now, nlink: 1 },
+        inode: { ino: this._nextIno++, content: this._stored(norm, bytes), mode: 0o644, atime: now, mtime: now, ctime: now, nlink: 1 },
       });
     }
 
@@ -1243,6 +1256,19 @@ export class MemoryVolume {
   readFileSync(p: string): Uint8Array;
   readFileSync(p: string, encoding: 'utf8' | 'utf-8'): string;
   readFileSync(p: string, encoding?: 'utf8' | 'utf-8'): Uint8Array | string {
+    const bytes = this.readStoredBytes(p);
+    if (encoding === 'utf8' || encoding === 'utf-8') {
+      return this.decodeText(bytes);
+    }
+    // callers decode, transfer and wrap what they read, which shared memory does not allow
+    return this._packageStorage && isSharedMemory(bytes) ? new Uint8Array(bytes) : bytes;
+  }
+
+  /**
+   * A file's bytes exactly as they are kept, possibly in shared memory. Only for a caller that copies
+   * them straight into a buffer of its own; everything else reads through `readFileSync`.
+   */
+  readStoredBytes(p: string): Uint8Array {
     const norm = this.normalize(p);
     let node = this.locate(norm);
     if (!node && this._missHandler && this._hydrateMiss(norm)) {
@@ -1262,9 +1288,6 @@ export class MemoryVolume {
     const bytes = inode.content || new Uint8Array(0);
     inode.atime = Date.now();
     this._touchLazyResident(norm);
-    if (encoding === 'utf8' || encoding === 'utf-8') {
-      return this.decodeText(bytes);
-    }
     return bytes;
   }
 
@@ -1281,9 +1304,12 @@ export class MemoryVolume {
       throw makeSystemError('ENOENT', 'open', p);
     }
     return {
-      read: () => inode.content ?? new Uint8Array(0),
+      read: () => {
+        const bytes = inode.content ?? new Uint8Array(0);
+        return this._packageStorage && isSharedMemory(bytes) ? new Uint8Array(bytes) : bytes;
+      },
       write: (data: Uint8Array) => {
-        inode.content = data;
+        inode.content = this._stored(norm, data);
         inode.mtime = Date.now();
         inode.ctime = inode.mtime;
         for (const path of this._pathsForInode(inode)) {
@@ -1807,11 +1833,11 @@ export class MemoryVolume {
     const inode = this._fileInode(node);
     const content = inode.content || new Uint8Array(0);
     if (len < content.length) {
-      inode.content = content.slice(0, len);
+      inode.content = this._stored(norm, content.slice(0, len));
     } else if (len > content.length) {
       const bigger = new Uint8Array(len);
       bigger.set(content);
-      inode.content = bigger;
+      inode.content = this._stored(norm, bigger);
     }
     node.modified = Date.now();
     inode.mtime = node.modified;
